@@ -31,13 +31,15 @@ def main():
     model = joblib.load(models_dir / "xgb_credit_risk.joblib")
     thr = float(json.loads((models_dir / "metrics.json").read_text())["threshold"])
 
-    X, y = engineer(clean(load_data(args.data)))
+    df = clean(load_data(args.data))
+    X, y = engineer(df)
     _, X_te, _, y_te = train_test_split(X, y, test_size=0.20, stratify=y, random_state=SEED)
 
     prob = model.predict_proba(X_te)[:, 1]
     out = pd.DataFrame(
         {
             "row_id": X_te.index,
+            "borrower_id": df.loc[X_te.index, "borrower_id"].values,
             "age": X_te["age"].values,
             "RevolvingUtilizationOfUnsecuredLines": X_te["RevolvingUtilizationOfUnsecuredLines"].values,
             "actual_default": y_te.values,

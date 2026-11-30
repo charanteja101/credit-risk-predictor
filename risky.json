@@ -1,0 +1,12 @@
+{
+  "revolving_utilization": 1.2,
+  "age": 25,
+  "past_due_30_59": 0,
+  "debt_ratio": 0.35,
+  "monthly_income": 5400,
+  "open_credit_lines": 8,
+  "times_90_late": 3,
+  "real_estate_loans": 1,
+  "past_due_60_89": 0,
+  "dependents": 1
+}

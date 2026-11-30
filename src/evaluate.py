@@ -8,6 +8,7 @@ import numpy as np
 from sklearn.metrics import precision_recall_curve, roc_auc_score, roc_curve
 
 from .data import SEED, TARGET
+from .risk import assign_risk_band  # noqa: F401  (re-exported: existing imports keep working)
 
 
 def bootstrap_ci(y, p_xgb, p_lr, n_boot=300, seed=SEED):
@@ -30,12 +31,6 @@ def bootstrap_ci(y, p_xgb, p_lr, n_boot=300, seed=SEED):
         return [float(np.percentile(v, 2.5)), float(np.percentile(v, 97.5))]
 
     return ci(a_x), ci(a_l), ci(lift)
-
-
-def assign_risk_band(prob, threshold):
-    """Low < threshold/2 <= Medium < threshold <= High. 'High' equals flagged_high_risk."""
-    prob = np.asarray(prob, dtype=float)
-    return np.where(prob >= threshold, "High", np.where(prob >= threshold / 2, "Medium", "Low"))
 
 
 def plot_eda(df_raw, df_clean, out):

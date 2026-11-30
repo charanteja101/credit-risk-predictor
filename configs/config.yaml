@@ -1,0 +1,67 @@
+# Single source of truth for every stage of the pipeline.
+# Override the file with CRP_CONFIG=/path/to/other.yaml, or use --smoke for the synthetic-data profile.
+project: credit-risk-predictor
+seed: 42
+
+paths:                       # all relative to the repo root (rebased under .smoke/ in smoke mode)
+  source_csv: data/cs-training.csv
+  bronze: data/bronze        # raw, immutable copy + manifest
+  staging: data/staging      # cleaned, awaiting validation
+  silver: data/silver        # validated + curated, analytics-ready
+  gold: data/gold            # model-ready feature table and train/test splits
+  reports: reports           # validation, cleaning, drift and pipeline run reports
+  models: models             # local serving bundle (also written when MLflow is on)
+  scores_csv: dashboard/powerbi_data/scored_test.csv
+  warehouse_db: sql/credit_risk.db
+  prediction_log: logs/predictions.jsonl
+
+storage:
+  format: parquet            # parquet | csv  (csv only needs pandas; parquet needs pyarrow)
+
+validation:
+  min_rows: 100000
+  max_cleaning_drop_pct: 5.0       # fail if cleaning removes more than this share of raw rows
+  default_rate_range: [0.03, 0.12] # plausible band for the target mean (raw data is 6.7%)
+  max_null_rate:                   # after cleaning; any column not listed must have zero nulls
+    MonthlyIncome: 0.30
+    NumberOfDependents: 0.05
+    NumberOfTime30-59DaysPastDueNotWorse: 0.01
+    NumberOfTime60-89DaysPastDueNotWorse: 0.01
+    NumberOfTimes90DaysLate: 0.01
+
+training:
+  test_size: 0.20
+  cv_folds: 5
+  n_iter: 25
+  candidate: xgboost               # xgboost | hist_gb (sklearn fallback, handy if xgboost will not install)
+  bootstrap_resamples: 300
+
+mlflow:
+  enabled: true
+  tracking_uri: sqlite:///mlflow.db   # override with MLFLOW_TRACKING_URI (e.g. http://mlflow:5000)
+  experiment: credit-risk
+  registered_model: credit-risk-model
+  champion_alias: champion
+  challenger_alias: challenger
+  promotion:
+    metric: xgb_test_auc             # metric (logged on each run) the gate compares
+    min_delta: -0.002                # challenger may be at most this much worse and still be promoted
+
+serving:
+  model_uri: null                    # e.g. models:/credit-risk-model@champion ; null = local bundle in models/
+  max_batch_size: 1000
+  log_predictions: true
+
+monitoring:
+  psi_warn: 0.10
+  psi_alert: 0.25
+  min_rows: 500                      # do not compute drift on fewer logged predictions than this
+  retrain_if_alert_features: 2
+  auc_drop_alert: 0.03               # performance alert vs. the training test AUC
+
+smoke:                               # applied by --smoke: tiny synthetic run in .smoke/, never touches real artifacts
+  synthetic: true
+  synthetic_rows: 20000
+  validation: {min_rows: 1000, default_rate_range: [0.001, 0.5]}
+  training: {n_iter: 2, cv_folds: 3, bootstrap_resamples: 30}
+  monitoring: {min_rows: 200}

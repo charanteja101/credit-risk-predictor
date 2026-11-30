@@ -7,3 +7,14 @@ __pycache__/
 data/*.csv
 sql/*.db
 dashboard/powerbi_data/
+# pipeline layers and run outputs
+data/bronze/
+data/staging/
+data/silver/
+data/gold/
+.smoke/
+reports/
+logs/
+mlruns/
+mlflow.db
+.env

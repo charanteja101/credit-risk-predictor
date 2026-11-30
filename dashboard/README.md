@@ -6,7 +6,7 @@ A `.pbix` file cannot be generated from code, so this folder gives you the data 
 
 ## 1. Export your scored test set
 
-`python -m src.train` writes `dashboard/powerbi_data/scored_test.csv` automatically. If you only want to rebuild it from the saved model without retraining, run:
+`python -m src.pipelines.run_pipeline` (or `python -m src.train`) writes `dashboard/powerbi_data/scored_test.csv` automatically. If you only want to rebuild it from the saved model without retraining, run:
 
 ```bash
 python -m src.export_scores --data data/cs-training.csv
@@ -17,6 +17,7 @@ The folder is git-ignored. The file has one row per held-out borrower (29,691 ro
 | Column | Meaning |
 |---|---|
 | `row_id` | Row index of the cleaned dataset (unique) |
+| `borrower_id` | Original borrower id from the source file |
 | `age` | Borrower age |
 | `RevolvingUtilizationOfUnsecuredLines` | Credit utilisation (1.0 = at limit) |
 | `actual_default` | 1 if the borrower defaulted, else 0 |

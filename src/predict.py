@@ -1,46 +1,28 @@
-"""Scoring used by ``app.py``.
+"""Scoring used by ``app.py`` (Streamlit) and available as a library call.
 
     from src.predict import score
     scored = score(df)   # df has the 10 raw columns of cs-training.csv
 
+The model comes from the local bundle in ``models/`` by default, or from the MLflow registry
+if ``MODEL_URI`` is set (e.g. ``models:/credit-risk-model@champion``).
 Run commands from the repository root so ``import src...`` works.
 """
 
-import json
-from functools import lru_cache
-from pathlib import Path
+from __future__ import annotations
 
-import joblib
+from functools import lru_cache
+
 import pandas as pd
 
-from .data import FEATURE_COLUMNS, prepare_for_scoring
-from .evaluate import assign_risk_band
-
-MODELS_DIR = Path(__file__).resolve().parents[1] / "models"
+from .serving.loader import MODELS_DIR, ModelBundle, load_bundle  # noqa: F401  (MODELS_DIR re-exported)
+from .serving.service import score_frame
 
 
 @lru_cache(maxsize=1)
-def _load():
-    model_path = MODELS_DIR / "xgb_credit_risk.joblib"
-    metrics_path = MODELS_DIR / "metrics.json"
-    if not model_path.exists() or not metrics_path.exists():
-        raise FileNotFoundError(
-            "Trained model not found in models/. Run `python -m src.train --data data/cs-training.csv` first."
-        )
-    model = joblib.load(model_path)
-    threshold = float(json.loads(metrics_path.read_text())["threshold"])
-    return model, threshold
+def get_bundle() -> ModelBundle:
+    return load_bundle()
 
 
 def score(df: pd.DataFrame) -> pd.DataFrame:
     """Return ``df`` with default_probability, risk_band and flagged_high_risk added."""
-    model, threshold = _load()
-    X = prepare_for_scoring(df)
-    columns = list(getattr(model, "feature_names_in_", FEATURE_COLUMNS))
-    prob = model.predict_proba(X[columns])[:, 1]
-
-    out = df.copy()
-    out["default_probability"] = prob
-    out["risk_band"] = assign_risk_band(prob, threshold)
-    out["flagged_high_risk"] = (prob >= threshold).astype(int)
-    return out
+    return score_frame(get_bundle(), df)

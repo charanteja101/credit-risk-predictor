@@ -1,0 +1,12 @@
+# Slim runtime for the API container (no matplotlib, jupyter, streamlit, training-only libs)
+pandas==3.1.0
+numpy==2.4.6
+scikit-learn==1.9.0
+xgboost==3.2.0
+joblib==1.5.3
+pyyaml>=6.0
+mlflow-skinny>=2.16,<4
+fastapi>=0.110
+uvicorn[standard]>=0.29
+pydantic>=2.6
+prometheus-client>=0.20

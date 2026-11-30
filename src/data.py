@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 TARGET = "SeriousDlqin2yrs"
+ID_COL = "borrower_id"
 SEED = 42
 
 RAW_FEATURES = [
@@ -130,13 +131,22 @@ def clean_features(df):
 
 
 def clean(df):
-    """Training-time cleaning: drop the index column, invalid ages and duplicates."""
+    """Training-time cleaning: normalise the id column, drop invalid ages and duplicates.
+
+    The row index column of cs-training.csv ("Unnamed: 0") is kept as ``borrower_id`` so a
+    borrower can be traced through every layer. Duplicates are detected on the data
+    columns only (the id is unique by construction).
+    """
     df = df.copy()
-    df = df.drop(columns=[c for c in df.columns if c.startswith("Unnamed")], errors="ignore")
+    unnamed = [c for c in df.columns if str(c).startswith("Unnamed")]
+    if unnamed and ID_COL not in df.columns:
+        df = df.rename(columns={unnamed[0]: ID_COL})
+    df = df.drop(columns=[c for c in df.columns if str(c).startswith("Unnamed")], errors="ignore")
     n0 = len(df)
     df = df[(df["age"] >= 18) & (df["age"] <= 100)]
     df = clean_features(df)
-    df = df.drop_duplicates().reset_index(drop=True)
+    key = [c for c in df.columns if c != ID_COL]
+    df = df.drop_duplicates(subset=key).reset_index(drop=True)
     print(f"[clean] {n0:,} -> {len(df):,} rows after removing invalid ages / duplicates")
     return df
 
