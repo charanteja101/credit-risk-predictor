@@ -102,57 +102,160 @@ Score one borrower, score a CSV, or review model performance.
 <img src="docs/app_performance.png" width="480" alt="Model performance tab">
 </p>
 
+## End-to-end architecture
+
+The project is organised as three stages. Each stage has a gate: bad data stops the pipeline before training, and a worse model is not promoted to serving.
+
+```mermaid
+flowchart LR
+    subgraph DE["1. Data engineering"]
+        A[cs-training.csv] --> B[ingest<br/>schema check + SHA-256]
+        B --> C[(bronze)]
+        C --> D[clean]
+        D --> E{validate<br/>13 quality gates}
+        E -->|pass| F[transform<br/>bands, dtypes]
+        F --> G[(silver)]
+        G --> H[(SQLite warehouse)]
+    end
+    subgraph ML["2. ML development"]
+        G --> I[features<br/>17 features]
+        I --> J[(gold)]
+        J --> K[stratified split]
+        K --> L[tune LogReg + XGBoost<br/>threshold on OOF]
+        L --> M[evaluate<br/>AUC, PR-AUC, bootstrap CI]
+    end
+    subgraph OPS["3. MLOps"]
+        M --> N[MLflow tracking]
+        N --> O{registry gate<br/>vs champion}
+        O -->|promote| P[champion alias]
+        P --> Q[FastAPI + Docker]
+        Q --> R[prediction log + /metrics]
+        R --> S[drift PSI, performance]
+        S -.->|retrain recommended| B
+    end
+```
+
+| Stage | Step | Code | Output |
+|---|---|---|---|
+| 1 | Ingest | `src/data_engineering/ingest.py` | `data/bronze/`, manifest with the **data version** (SHA-256) |
+| 1 | Clean | `clean.py` (rules in `src/data.py`) | `data/staging/`, `reports/cleaning_report.json` |
+| 1 | Validate | `validate.py` | `reports/validation/*.json`; errors stop the run |
+| 1 | Transform | `transform.py` | `data/silver/` (types, age and utilisation bands) |
+| 1 | Store | `warehouse.py`, `store.py` | `borrowers_clean` + `pipeline_runs` tables in `sql/credit_risk.db` |
+| 2 | Features, split | `src/features.py`, `src/split.py` | `data/gold/` features, train and test tables |
+| 2 | Train, evaluate | `src/train.py` | `models/` bundle, `metrics.json`, figures, `scored_test.csv`, drift reference |
+| 3 | Track, register | `src/mlops/` | MLflow run (params, metrics, figures, model, data version) and a registry version |
+| 3 | Serve | `src/serving/` | FastAPI app, Docker image |
+| 3 | Monitor | `src/monitoring/` | prediction log, drift and performance reports, Prometheus metrics |
+
+Design decisions:
+
+- **One definition of every transformation.** Cleaning and feature code in `src/data.py` is shared by training and serving. A test pushes raw rows through the serving path and requires the result to equal the training feature table.
+- **Lineage.** The SHA-256 of the source file travels through every layer into the model's MLflow tags, `serving_config.json` and the warehouse, so a served model can be traced to its data.
+- **Smoke profile.** `--smoke` runs everything on synthetic data under `.smoke/` and cannot overwrite real data or models.
+- **Reproducibility.** The new pipeline reproduces the committed run exactly: the same 148,452 cleaned rows and the same 118,761 / 29,691 split, and the test rows are identical (in order) to the committed `scored_test.csv`.
+
 ## Repository structure
 
 | Path | Content |
 |---|---|
 | `README.md` | This file |
-| `data/` | Dataset download instructions, schema and known data issues (the raw file is not committed) |
-| `notebooks/` | `01_eda.ipynb` and `02_experiments.ipynb` (committed without outputs) |
-| `src/` | Pipeline code: `data.py`, `models.py`, `evaluate.py`, `train.py`, `export_scores.py`, `predict.py` |
-| `models/` | Trained models, `metrics.json` and figures from the committed run, plus how to reproduce them |
-| `sql/` | Schema, SQLite loader and 7 analysis queries (default rate by age, utilisation, delinquency and income; high-risk segments; model lift by decile) |
-| `dashboard/` | Dashboard image generator (`build_dashboard.py`), Power BI data contract, DAX measures, layout guide and screenshots |
-| `tests/` | Unit tests for cleaning, feature engineering and scoring-time consistency |
-| `app.py` | Streamlit app: score one borrower, score a CSV, view model performance |
-| `requirements.txt` | Python dependencies |
+| `configs/config.yaml` | Paths, validation rules, training settings, MLflow, serving and monitoring thresholds |
+| `data/` | Dataset instructions; pipeline layers `bronze/ staging/ silver/ gold/` are generated and git-ignored |
+| `src/data_engineering/` | Stage 1: ingest, clean, validate, transform, store |
+| `src/` | `data.py`, `models.py`, `evaluate.py`, `risk.py`, `features.py`, `split.py`, `train.py`, `predict.py`, `export_scores.py` |
+| `src/mlops/` | MLflow tracking wrapper and the model registry with a promotion gate |
+| `src/serving/` | Model loader (local bundle or registry), scoring service, schemas, FastAPI app |
+| `src/monitoring/` | Reference snapshot, PSI drift, prediction log, performance check |
+| `src/pipelines/` | `run_pipeline.py`: orchestrates all stages with timing and a run report |
+| `scripts/` | `simulate_traffic.py` generates normal or drifted traffic for the API |
+| `models/` | Serving bundle (model, threshold, reference stats) and figures from the committed run |
+| `notebooks/` | `01_eda.ipynb` and `02_experiments.ipynb` |
+| `sql/` | Schema, SQLite loader and 7 analysis queries |
+| `dashboard/` | Dashboard image generator, Power BI data contract, DAX measures, screenshots |
+| `tests/` | Unit and integration tests for every stage, including API tests |
+| `Dockerfile`, `docker-compose.yml`, `monitoring/` | API and pipeline images; MLflow, API, Prometheus and Streamlit stack |
+| `Makefile` | Shortcuts (`make help`) |
+| `.github/workflows/ci.yml` | Lint, tests, pipeline smoke run, Docker build and test, image publish on tags |
+| `app.py` | Streamlit app |
 
 ## How to run
 
 Run every command from the repository root.
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-dev.txt        # or: make install
 
-# 1. get the data: see data/README.md  (place cs-training.csv in data/)
+# 0. data: download cs-training.csv into data/ (see data/README.md)
 
-# 2. train (writes models/, models/figures/ and dashboard/powerbi_data/scored_test.csv)
-python -m src.train --data data/cs-training.csv
-#    quick smoke test without the dataset:  python -m src.train --synthetic --n-iter 2
+# 1. try the whole chain without the dataset (synthetic data, about a minute, outputs in .smoke/)
+make smoke
 
-# 3. SQL analysis
-python sql/load_sqlite.py
-python -c "import sqlite3; con=sqlite3.connect('sql/credit_risk.db'); cur=con.execute(open('sql/07_model_lift_by_decile.sql').read()); print([d[0] for d in cur.description]); [print(r) for r in cur.fetchall()]"
-#    (or, if you have the sqlite3 tool: sqlite3 sql/credit_risk.db < sql/07_model_lift_by_decile.sql)
+# 2. real run: ingest -> clean -> validate -> transform -> store -> features -> split -> train -> register
+make pipeline                              # python -m src.pipelines.run_pipeline
+#    or one stage group at a time:  make data  |  make train  |  make register
+#    resume from a stage:           python -m src.pipelines.run_pipeline --from-stage features
 
-# 4. dashboard: follow dashboard/README.md (uses dashboard/powerbi_data/scored_test.csv)
+# 3. experiment tracking UI
+make mlflow-ui                             # http://localhost:5000
 
-# 5. app
-python -m streamlit run app.py
+# 4. serve
+make serve                                 # http://localhost:8000/docs
+python -m streamlit run app.py             # Streamlit app (same model)
+
+# 5. monitor
+make simulate                              # send traffic to the API (add --drift via make simulate-drift)
+make drift                                 # PSI report; exit code 2 means retraining is recommended
 
 # 6. tests
-python -m pytest
+make test
 ```
 
-The repository already contains the trained models, so steps 3 to 5 work without retraining. If you skip step 2, create the scored test set with `python -m src.export_scores --data data/cs-training.csv`.
+### With Docker
+
+```bash
+docker compose up -d --build mlflow api               # MLflow :5000, API :8000
+docker compose --profile train run --rm pipeline       # run the pipeline; model is tracked and registered in MLflow
+echo "MODEL_URI=models:/credit-risk-model@champion" > .env && docker compose up -d api   # serve the registry champion
+docker compose --profile monitoring up -d              # Prometheus :9090 scrapes the API
+```
+
+The repository already contains a trained model, so the API image works without retraining.
+
+### API
+
+```bash
+curl -X POST localhost:8000/predict -H 'Content-Type: application/json' -d '{
+  "revolving_utilization": 0.3, "age": 45, "past_due_30_59": 0, "debt_ratio": 0.35,
+  "monthly_income": 5400, "open_credit_lines": 8, "times_90_late": 0,
+  "real_estate_loans": 1, "past_due_60_89": 0, "dependents": 1, "reference_id": "loan-42"}'
+# {"request_id": "...", "default_probability": 0.04, "risk_band": "Low", "flagged_high_risk": false,
+#  "model_version": "...", "threshold": 0.21}
+```
+
+`/predict/batch`, `/health` (liveness), `/ready` (model loaded), `/model/info`, `/metrics` (Prometheus) and `/model/reload` are also available. Input is validated (age 18-100, non-negative amounts; unknown income may be `null`). Set `API_KEY` to require an `X-API-Key` header on prediction endpoints.
+
+### Model lifecycle
+
+1. `train` logs params, metrics, figures, data version and the model to MLflow.
+2. `register` creates a registry version tagged `challenger`. It becomes `champion` only if its test AUC is within `mlflow.promotion.min_delta` of the current champion or better.
+3. The API serves `models:/credit-risk-model@champion` (when `MODEL_URI` is set); `POST /model/reload` picks up a new champion without a redeploy.
+4. Rollback: `python -m src.mlops.registry promote --version <n>`.
+
+### Monitoring
+
+- **Input and score drift:** the training run stores decile bin edges per feature; `src.monitoring.drift` computes the Population Stability Index against the logged predictions (below 0.1 stable, above 0.25 major shift). Retraining is recommended if the score distribution alerts or at least two features alert.
+- **Performance:** credit outcomes arrive months later. Send `reference_id` with each request, then `python -m src.monitoring.performance --labels labels.csv` joins outcomes to predictions and alerts if AUC falls 0.03 below the training test AUC.
+- **Service health:** Prometheus metrics for request latency, prediction counts per risk band and the score distribution.
 
 ## Limitations and next steps
 
 - The split is random, not time-based, and the data is from 2011, so results may not carry over to current lending.
 - A threshold based on F1 ignores the different costs of a missed default and a rejected good borrower.
 - The Logistic Regression baseline uses `class_weight="balanced"`, so its probabilities are inflated and only comparable to XGBoost on ranking metrics (AUC, PR-AUC), which is how they are compared here. The decision threshold is applied to XGBoost only.
-- No probability calibration, fairness analysis or monitoring is included. The model uses age, which is a legally restricted attribute in credit decisions in many jurisdictions, so it would need review before any real use.
+- No probability calibration or fairness analysis is included. Monitoring covers drift and delayed performance, not model fairness. The model uses age, which is a legally restricted attribute in credit decisions in many jurisdictions, so it would need review before any real use.
 - `DebtRatio` is above 5 for about 20% of rows, mostly where income is missing, and is capped at 5 (see `data/README.md`).
+- Orchestration is a plain Python runner; for scheduled production runs, wrap the same stage functions in Airflow or Prefect. Data and model artifacts are not versioned with DVC.
 - Possible next steps: calibration, SHAP explanations, LightGBM or CatBoost comparison, a cost-based threshold, and a time-based validation.
 
 ## Disclaimer

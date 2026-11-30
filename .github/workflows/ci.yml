@@ -1,14 +1,98 @@
-name: tests
+name: ci-cd
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11"}
+      - run: pip install ruff
+      - run: ruff check .
+
   test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements-dev.txt
+      - run: python -m pytest -q          # includes the API tests (FastAPI TestClient) and the parquet storage path
+
+  pipeline-smoke:
+    # Runs the real thing end to end on synthetic data: DE stages -> XGBoost -> MLflow tracking -> registry gate -> drift check.
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.11", cache: pip}
+      - run: pip install -r requirements.txt
+      - run: python -m src.pipelines.run_pipeline --smoke
+      - run: python -m src.mlops.registry status --smoke
+      - name: Drift check (normal traffic must not alert; shifted traffic must)
+        run: |
+          python scripts/simulate_traffic.py --smoke --offline --n 1500
+          python -m src.monitoring.drift --smoke --fail-on-alert
+          rm -f .smoke/logs/predictions.jsonl
+          python scripts/simulate_traffic.py --smoke --offline --n 1500 --drift
+          if python -m src.monitoring.drift --smoke --fail-on-alert; then echo "drift was NOT detected"; exit 1; fi
+      - uses: actions/upload-artifact@v4
         with:
-          python-version: "3.11"
-      - run: pip install pandas numpy scikit-learn matplotlib joblib pytest
-      - run: python -m pytest -q
+          name: smoke-reports
+          path: .smoke/reports/
+
+  docker:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build serving image
+        run: docker build --target serve -t credit-risk-api:ci .
+      - name: Start the container and call the API
+        run: |
+          docker run -d --name api -p 8000:8000 credit-risk-api:ci
+          for i in $(seq 1 30); do curl -fs localhost:8000/ready && break || sleep 2; done
+          curl -fs localhost:8000/model/info
+          curl -fs -X POST localhost:8000/predict -H 'Content-Type: application/json' \
+            -d '{"revolving_utilization":0.3,"age":45,"past_due_30_59":0,"debt_ratio":0.35,"monthly_income":5400,"open_credit_lines":8,"times_90_late":0,"real_estate_loans":1,"past_due_60_89":0,"dependents":1}'
+          curl -fs localhost:8000/metrics | grep crp_predictions_total
+      - if: failure()
+        run: docker logs api
+
+  publish:
+    # Release: push a tag like v1.0.0 and the API image is published to GitHub Container Registry.
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [lint, test, pipeline-smoke, docker]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-api
+          tags: type=semver,pattern={{version}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: serve
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

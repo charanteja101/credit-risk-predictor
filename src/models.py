@@ -61,3 +61,32 @@ def best_f1_threshold(y, p):
     prec, rec, thr = precision_recall_curve(y, p)
     f1 = 2 * prec[:-1] * rec[:-1] / (prec[:-1] + rec[:-1] + 1e-12)
     return float(thr[np.argmax(f1)])
+
+
+def tune_hist_gb(X_tr, y_tr, cv, n_iter=10):
+    """sklearn fallback candidate (no xgboost dependency): histogram gradient boosting."""
+    from sklearn.ensemble import HistGradientBoostingClassifier
+
+    dist = {
+        "max_iter": [100, 200, 300],
+        "max_depth": [3, 4, 5, None],
+        "learning_rate": [0.03, 0.05, 0.1],
+        "min_samples_leaf": [20, 50, 100],
+        "l2_regularization": [0.0, 1.0, 5.0],
+    }
+    search = RandomizedSearchCV(
+        HistGradientBoostingClassifier(random_state=SEED),
+        dist, n_iter=n_iter, scoring="roc_auc", cv=cv, n_jobs=1, random_state=SEED,
+    )
+    search.fit(X_tr, y_tr)
+    return search
+
+
+CANDIDATES = {"xgboost": tune_xgboost, "hist_gb": tune_hist_gb}
+
+
+def tune_candidate(family, X_tr, y_tr, cv, n_iter):
+    """Model selection entry point: tune the candidate family named in configs/config.yaml."""
+    if family not in CANDIDATES:
+        raise ValueError(f"Unknown training.candidate {family!r}; choose from {sorted(CANDIDATES)}")
+    return CANDIDATES[family](X_tr, y_tr, cv, n_iter=n_iter)

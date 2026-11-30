@@ -1,0 +1,64 @@
+# Local MLOps stack.
+#   docker compose up -d mlflow api                  # tracking server + model API
+#   docker compose --profile train run --rm pipeline # run the whole pipeline; logs + registers the model in MLflow
+#   docker compose --profile monitoring up -d        # + Prometheus on :9090 scraping the API
+#   docker compose --profile app up -d dashboard     # Streamlit on :8501
+#
+# URLs: API http://localhost:8000/docs | MLflow http://localhost:5000 | Prometheus http://localhost:9090
+
+x-pipeline-env: &pipeline-env
+  MLFLOW_TRACKING_URI: http://mlflow:5000
+
+services:
+  mlflow:
+    build: {context: ., target: pipeline}
+    command: >
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts --serve-artifacts
+    # If a newer MLflow answers 403 "Invalid Host header" to other containers, allow the compose hostname:
+    # environment: {MLFLOW_SERVER_ALLOWED_HOSTS: "mlflow:5000,localhost:5000"}
+    volumes: ["mlflow-data:/mlflow"]
+    ports: ["5000:5000"]
+
+  pipeline:
+    profiles: ["train"]
+    build: {context: ., target: pipeline}
+    environment: *pipeline-env
+    depends_on: [mlflow]
+    volumes:
+      - ./data:/app/data
+      - ./models:/app/models
+      - ./reports:/app/reports
+      - ./sql:/app/sql
+      - ./dashboard/powerbi_data:/app/dashboard/powerbi_data
+
+  api:
+    build: {context: ., target: serve}
+    ports: ["8000:8000"]
+    environment:
+      <<: *pipeline-env
+      MODEL_URI: ${MODEL_URI:-}          # empty = local bundle in ./models
+      API_KEY: ${API_KEY:-}
+      ADMIN_API_KEY: ${ADMIN_API_KEY:-}
+    volumes:
+      - ./models:/app/models:ro          # a re-trained bundle is picked up on restart or POST /model/reload
+      - ./logs:/app/logs                 # prediction log -> drift monitoring
+    restart: unless-stopped
+
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v2.53.0
+    volumes: ["./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
+    depends_on: [api]
+
+  dashboard:
+    profiles: ["app"]
+    build: {context: ., target: pipeline}
+    command: streamlit run app.py --server.address 0.0.0.0 --server.port 8501
+    ports: ["8501:8501"]
+    volumes: ["./models:/app/models:ro"]
+
+volumes:
+  mlflow-data:
