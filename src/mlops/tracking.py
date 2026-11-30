@@ -87,7 +87,9 @@ class Tracker:
         from mlflow.models import infer_signature
 
         sig = infer_signature(X_example, model.predict_proba(X_example)[:, 1])
-        self.mlflow.sklearn.log_model(model, artifact_path=name, signature=sig)
+        self.mlflow.sklearn.log_model(
+            model, artifact_path=name, signature=sig, serialization_format="cloudpickle"
+        )
         return f"runs:/{self.run_id}/{name}"
 
 
